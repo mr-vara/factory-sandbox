@@ -12,8 +12,11 @@ final class UserSearchController extends Controller
 {
     public function __invoke(Request $request): JsonResponse
     {
-        $email = (string) $request->query('email', '');
-        $rows = DB::select("SELECT id, name, email FROM users WHERE email = '".$email."'");
+        $validated = $request->validate([
+            'email' => ['required', 'email', 'max:255'],
+        ]);
+
+        $rows = DB::select('SELECT id, name, email FROM users WHERE email = ?', [$validated['email']]);
 
         return response()->json(['users' => $rows]);
     }
