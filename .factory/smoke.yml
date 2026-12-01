@@ -1,0 +1,17 @@
+version: 1
+checks:
+  - name: landing-http
+    type: http
+    path: /html
+    covers:
+      - README.md
+    expect:
+      status: 200
+      bodyContains: Herman Melville
+  - name: landing-browser
+    type: browser
+    path: /html
+    covers:
+      - README.md
+    expectText: Herman Melville
+    screenshot: true

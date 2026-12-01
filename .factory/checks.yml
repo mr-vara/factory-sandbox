@@ -1,0 +1,3 @@
+install: composer install --no-interaction --prefer-dist --no-progress
+test: php artisan test --coverage
+lint: vendor/bin/pint --test
