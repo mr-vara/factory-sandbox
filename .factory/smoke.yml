@@ -1,0 +1,20 @@
+version: 1
+checks:
+  - name: health-api
+    type: http
+    path: /health
+    expect:
+      status: 200
+      json:
+        - path: $.ok
+          equals: true
+    covers:
+      - routes/**
+      - bootstrap/**
+  - name: skill-page-browser
+    type: browser
+    path: /skill
+    expectText: Statement of intent
+    screenshot: true
+    covers:
+      - resources/views/**
