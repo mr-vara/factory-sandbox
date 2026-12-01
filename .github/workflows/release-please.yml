@@ -1,0 +1,53 @@
+# Software factory: automated versioning, changelog and tags.
+# release-please reads Conventional Commit messages on the default branch
+# (feat:, fix:, feat!: ...) and keeps a "chore(main): release x.y.z" PR open.
+# Merging that PR creates the tag and GitHub release.
+# Config: release-please-config.json + .release-please-manifest.json at the repo root.
+#
+# Setup:
+#   1. Settings > Actions > General > Workflow permissions: tick "Allow GitHub
+#      Actions to create and approve pull requests" (otherwise the release PR
+#      cannot be opened with GITHUB_TOKEN).
+#   2. Recommended: add the secret RELEASE_PLEASE_TOKEN (a GitHub App installation
+#      token minted in a previous step, or a fine-grained PAT with Contents and
+#      Pull requests read/write). PRs and tags created with the default
+#      GITHUB_TOKEN do not start other workflows, so Factory CI never runs on the
+#      release PR and the required checks in the default-branch ruleset stay
+#      pending. Without the secret, close and reopen the release PR by hand to run CI.
+#   3. Set .release-please-manifest.json to the latest existing tag (without "v").
+#
+# The `simple` release type writes CHANGELOG.md and version.txt only; it does not
+# touch composer.json (Laravel apps normally carry no version there). Vapor
+# deploys are separate: trigger them from the tag or the GitHub release.
+name: release-please
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  release-please:
+    name: release-please
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || secrets.GITHUB_TOKEN }}
+      - name: Summary
+        if: ${{ steps.release.outputs.release_created == 'true' }}
+        env:
+          TAG: ${{ steps.release.outputs.tag_name }}
+        run: echo "Released ${TAG}" >> "$GITHUB_STEP_SUMMARY"

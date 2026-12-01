@@ -1,0 +1,354 @@
+# Software factory: verification gates for Laravel repos.
+# Install as .github/workflows/factory-ci.yml.
+#
+# Jobs. The job `name:` is the check name GitHub reports, and the first four are
+# required checks in templates/github/rulesets/default-branch.json, so rename a
+# job only together with the ruleset:
+#   Pint              code style (vendor/bin/pint --test)
+#   PHPStan           static analysis (Larastan, configured by phpstan.neon[.dist])
+#   Tests             Pest or PHPUnit with clover coverage (pcov)
+#   Dependency audit  composer audit + npm audit (production deps, high and above)
+#   Coverage ratchet  compares line coverage with the base branch and posts the
+#                     commit status `factory/coverage` on the PR head SHA
+#
+# What the repo must provide:
+#   - composer.lock, and phpunit.xml with a <source> (PHPUnit 10+) or <coverage>
+#     include section. Without it no clover report is written and Tests fails.
+#   - laravel/pint and larastan/larastan in require-dev. A missing tool is skipped
+#     with a warning (the check still passes) so the first install does not block
+#     every PR; add the tool to make the gate real.
+#   - Private Composer packages (Nova, Spark, private VCS): an Actions secret
+#     COMPOSER_AUTH holding the auth.json content. Add it as a Dependabot secret
+#     too, or Dependabot PRs cannot install.
+#
+# Settings without editing this file (Settings > Secrets and variables > Actions > Variables):
+#   FACTORY_PHP_VERSION         default 8.3 (match the Vapor runtime in vapor.yml)
+#   FACTORY_NODE_VERSION        default 22
+#   FACTORY_COVERAGE_TOLERANCE  default 0.5 (allowed drop in percentage points)
+#   FACTORY_TEST_DB             auto (default) | mysql | phpunit, see the Tests job
+#
+# If the default branch is not main or master, add it to `on.push.branches`:
+# the coverage baseline is only written by pushes to that branch.
+#
+# Coverage baseline: every non-PR run uploads its coverage % as the artifact
+# `coverage-baseline` (kept 90 days). A PR downloads the newest one whose run was
+# on the PR's base branch. No baseline (first run, expired artifact) passes with
+# "no baseline yet"; run this workflow by hand on the default branch to create one.
+#
+# Fork PRs get a read-only token, so `factory/coverage` cannot be posted from
+# them. The Coverage ratchet job still passes or fails on the comparison, but a
+# ruleset that requires `factory/coverage` blocks the PR until a maintainer
+# pushes the branch to this repo (or bypasses the rule). Dependabot PRs are not
+# affected: the `permissions` below also apply to them.
+name: Factory CI
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: factory-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  PHP_VERSION: ${{ vars.FACTORY_PHP_VERSION || '8.3' }}
+  NODE_VERSION: ${{ vars.FACTORY_NODE_VERSION || '22' }}
+  PHP_EXTENSIONS: mbstring, intl, bcmath, pdo_mysql, pdo_sqlite, redis, gd, zip, pcntl, exif
+  # Allowed coverage drop vs base, in percentage points (0.5 allows 80.0 -> 79.5).
+  COVERAGE_TOLERANCE: ${{ vars.FACTORY_COVERAGE_TOLERANCE || '0.5' }}
+  TEST_DB: ${{ vars.FACTORY_TEST_DB || 'auto' }}
+
+jobs:
+  pint:
+    name: Pint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          extensions: ${{ env.PHP_EXTENSIONS }}
+          coverage: none
+          tools: composer:v2
+      - uses: ramsey/composer-install@v4
+        env:
+          COMPOSER_AUTH: ${{ secrets.COMPOSER_AUTH }}
+      - name: Pint
+        run: |
+          if [ ! -x vendor/bin/pint ]; then
+            echo "::warning title=Pint skipped::laravel/pint is not installed. Run: composer require laravel/pint --dev"
+            exit 0
+          fi
+          vendor/bin/pint --test
+
+  phpstan:
+    name: PHPStan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          extensions: ${{ env.PHP_EXTENSIONS }}
+          coverage: none
+          tools: composer:v2
+      - uses: ramsey/composer-install@v4
+        env:
+          COMPOSER_AUTH: ${{ secrets.COMPOSER_AUTH }}
+      - name: Cache PHPStan result cache
+        uses: actions/cache@v6
+        with:
+          path: /tmp/phpstan
+          key: phpstan-${{ runner.os }}-${{ github.sha }}
+          restore-keys: phpstan-${{ runner.os }}-
+      - name: PHPStan
+        run: |
+          if [ ! -x vendor/bin/phpstan ]; then
+            echo "::warning title=PHPStan skipped::Larastan is not installed. Run: composer require larastan/larastan --dev, and add phpstan.neon"
+            exit 0
+          fi
+          vendor/bin/phpstan analyse --no-progress --memory-limit=1G --error-format=github
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      # Match the image tags to production (the Vapor database and cache versions).
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: testing
+          MYSQL_ROOT_PASSWORD: password
+        ports: ["3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -ppassword"
+          --health-interval=10s --health-timeout=5s --health-retries=10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=10s --health-timeout=5s --health-retries=5
+    env:
+      REDIS_HOST: 127.0.0.1
+      REDIS_PORT: "6379"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          extensions: ${{ env.PHP_EXTENSIONS }}
+          coverage: pcov
+          tools: composer:v2
+      - uses: ramsey/composer-install@v4
+        env:
+          COMPOSER_AUTH: ${{ secrets.COMPOSER_AUTH }}
+      - uses: actions/setup-node@v7
+        if: hashFiles('package-lock.json') != ''
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Build frontend assets (Vite manifest for feature tests)
+        if: hashFiles('package-lock.json') != ''
+        run: |
+          npm ci
+          npm run build --if-present
+      - name: Prepare environment
+        run: |
+          if [ ! -f .env ]; then
+            if [ -f .env.example ]; then cp .env.example .env; else echo "APP_KEY=" > .env; fi
+          fi
+          php artisan key:generate --force
+      # Which database the suite uses. Real environment variables win over
+      # phpunit.xml <env> entries (unless those say force="true"), so the MySQL
+      # settings are exported only when the suite should run on the MySQL service:
+      #   auto     phpunit.xml(.dist) sets DB_CONNECTION (Laravel 11+ ships sqlite
+      #            in memory): leave it alone. Otherwise use the MySQL service.
+      #   mysql    always use the MySQL service.
+      #   phpunit  never export DB settings.
+      - name: Choose the test database
+        run: |
+          mode="$TEST_DB"
+          if [ "$mode" = auto ]; then
+            if grep -hs 'name="DB_CONNECTION"' phpunit.xml phpunit.xml.dist | grep -vq '<!--'; then
+              mode=phpunit
+            else
+              mode=mysql
+            fi
+          fi
+          echo "Test database mode: $mode"
+          if [ "$mode" = mysql ]; then
+            {
+              echo "DB_CONNECTION=mysql"
+              echo "DB_HOST=127.0.0.1"
+              echo "DB_PORT=3306"
+              echo "DB_DATABASE=testing"
+              echo "DB_USERNAME=root"
+              echo "DB_PASSWORD=password"
+            } >> "$GITHUB_ENV"
+          fi
+      - name: Run tests with coverage
+        run: |
+          if [ -x vendor/bin/pest ]; then
+            vendor/bin/pest --coverage-clover=clover.xml
+          else
+            vendor/bin/phpunit --coverage-clover=clover.xml
+          fi
+      - name: Compute line coverage
+        run: |
+          if [ ! -s clover.xml ]; then
+            echo "::error title=No coverage report::clover.xml was not written. phpunit.xml needs a source include (PHPUnit 10+) or a coverage include section that lists the app directory."
+            exit 1
+          fi
+          php <<'PHP' > coverage-percent.txt
+          <?php
+          $xml = simplexml_load_file('clover.xml');
+          $metrics = $xml === false ? [] : $xml->xpath('/coverage/project/metrics');
+          if (!$metrics) {
+              fwrite(STDERR, "clover.xml has no project metrics\n");
+              exit(1);
+          }
+          $statements = (int) $metrics[0]['statements'];
+          $covered = (int) $metrics[0]['coveredstatements'];
+          printf('%.2f', $statements > 0 ? 100 * $covered / $statements : 0);
+          PHP
+          echo "Line coverage: $(cat coverage-percent.txt)%" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coverage
+          path: |
+            clover.xml
+            coverage-percent.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 14
+
+  coverage:
+    name: Coverage ratchet
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # find and download the base branch's baseline artifact
+      statuses: write # post factory/coverage
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: coverage
+
+      - name: Fetch the base-branch baseline
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          # Newest unexpired `coverage-baseline` artifact from a run on the base branch.
+          # Only non-PR runs upload that artifact, so a PR can never supply its own baseline.
+          run_id="$(gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/artifacts" -f name=coverage-baseline -F per_page=100 \
+            | jq -r --arg branch "$BASE_REF" '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == $branch)] | sort_by(.created_at) | last | .workflow_run.id // empty' || true)"
+          if [ -n "$run_id" ] && gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name coverage-baseline --dir baseline; then
+            echo "Baseline taken from run $run_id"
+          else
+            echo "::notice title=No coverage baseline::No coverage-baseline artifact found for ${BASE_REF}. Run this workflow on ${BASE_REF} to create one."
+          fi
+
+      - name: Compare with the baseline and post factory/coverage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The PR head commit, not the merge commit in github.sha.
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          IS_PR: ${{ github.event_name == 'pull_request' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          number='^[0-9]+(\.[0-9]+)?$'
+          current="$(tr -d '[:space:]' < coverage-percent.txt)"
+          if ! [[ "$current" =~ $number ]]; then
+            echo "::error::coverage-percent.txt does not hold a number: '${current}'"
+            exit 1
+          fi
+          if ! [[ "$COVERAGE_TOLERANCE" =~ $number ]]; then
+            echo "::error::COVERAGE_TOLERANCE is not a number: '${COVERAGE_TOLERANCE}'"
+            exit 1
+          fi
+
+          base=""
+          baseline_file="$(find baseline -name coverage-baseline.txt 2>/dev/null | head -n 1)"
+          if [ -n "$baseline_file" ]; then
+            base="$(tr -d '[:space:]' < "$baseline_file")"
+          fi
+
+          state=success
+          if [ "$IS_PR" != true ]; then
+            desc="${current}% (new baseline for ${GITHUB_REF_NAME})"
+          elif [[ "$base" =~ $number ]]; then
+            # awk does the float arithmetic; the small epsilon absorbs rounding error.
+            verdict="$(awk -v c="$current" -v b="$base" -v t="$COVERAGE_TOLERANCE" 'BEGIN { print (b - c - t > 0.00001) ? "drop" : "ok" }')"
+            delta="$(awk -v c="$current" -v b="$base" 'BEGIN { printf "%+.2f", c - b }')"
+            desc="${current}% (${delta} vs base ${base}%, tolerance ${COVERAGE_TOLERANCE})"
+            if [ "$verdict" = drop ]; then state=failure; fi
+          else
+            desc="${current}% (no base-branch baseline yet)"
+          fi
+          echo "factory/coverage: ${state} - ${desc}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+          # A fork PR has a read-only token. Do not fail the job only because the status cannot be posted.
+          if ! gh api "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
+            -f state="$state" -f context="factory/coverage" \
+            -f description="${desc:0:140}" -f target_url="$RUN_URL" > /dev/null; then
+            echo "::warning title=factory/coverage not posted::The token cannot write commit statuses (fork PR, or the statuses permission is missing)."
+          fi
+
+          if [ "$state" = failure ]; then
+            echo "::error title=Coverage dropped::${desc}"
+            exit 1
+          fi
+
+      # Default branch (and manual runs): this commit's coverage is the new baseline.
+      - name: Prepare the baseline
+        if: github.event_name != 'pull_request'
+        run: cp coverage-percent.txt coverage-baseline.txt
+      - uses: actions/upload-artifact@v7
+        if: github.event_name != 'pull_request'
+        with:
+          name: coverage-baseline
+          path: coverage-baseline.txt
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ env.PHP_VERSION }}
+          coverage: none
+          tools: composer:v2
+      # Reads composer.lock only, so no install is needed. Abandoned packages are
+      # reported but do not fail the job (Composer 2.7+ fails on them by default).
+      # To accept an advisory that has no fix yet, list it under config.audit.ignore
+      # in composer.json.
+      - name: composer audit
+        env:
+          COMPOSER_AUTH: ${{ secrets.COMPOSER_AUTH }}
+        run: composer audit --locked --abandoned=report --no-interaction
+      - uses: actions/setup-node@v7
+        if: hashFiles('package-lock.json') != ''
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      # Production dependencies only: build tooling (Vite, esbuild) advisories do not
+      # reach users and would block every PR. Dependabot alerts still cover them.
+      - name: npm audit
+        if: hashFiles('package-lock.json') != ''
+        run: npm audit --omit=dev --audit-level=high

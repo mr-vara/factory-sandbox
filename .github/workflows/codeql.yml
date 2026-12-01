@@ -1,0 +1,46 @@
+# Software factory: CodeQL code scanning.
+# CodeQL does not analyse PHP. This workflow covers the repo's JavaScript/TypeScript
+# (Vite/Inertia/Livewire assets) and the GitHub Actions workflows themselves.
+# PHP dependencies are covered by `composer audit` in factory-ci-laravel.yml.
+name: CodeQL
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: codeql-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        # Remove javascript-typescript if the repo has no JS/TS: CodeQL fails a
+        # language it finds no source for.
+        language: [actions, javascript-typescript]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}

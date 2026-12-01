@@ -1,0 +1,57 @@
+// Laravel dev container (replaces Lando). Works in Cursor / VS Code Dev Containers,
+// GitHub Codespaces, and as the image for a Cloudflare Sandbox.
+// Copy this file and docker-compose.yml into .devcontainer/.
+{
+  "name": "laravel",
+  "dockerComposeFile": ["docker-compose.yml"],
+  "service": "app",
+  "runServices": ["app", "mysql", "redis"],
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "shutdownAction": "stopCompose",
+  "remoteUser": "vscode",
+
+  "features": {
+    "ghcr.io/devcontainers/features/node:1": { "version": "22" },
+    "ghcr.io/devcontainers/features/github-cli:1": {}
+  },
+
+  "forwardPorts": [8000, 5173, 3306, 6379],
+  "portsAttributes": {
+    "8000": { "label": "Laravel", "onAutoForward": "notify" },
+    "5173": { "label": "Vite" },
+    "3306": { "label": "MySQL", "onAutoForward": "silent" },
+    "6379": { "label": "Redis", "onAutoForward": "silent" }
+  },
+
+  "containerEnv": {
+    "DB_CONNECTION": "mysql",
+    "DB_HOST": "mysql",
+    "DB_PORT": "3306",
+    "DB_DATABASE": "laravel",
+    "DB_USERNAME": "laravel",
+    "DB_PASSWORD": "laravel",
+    "REDIS_HOST": "redis",
+    "REDIS_PORT": "6379"
+  },
+
+  "postCreateCommand": "composer install && { [ ! -f package-lock.json ] || npm ci; } && { [ -f .env ] || [ ! -f .env.example ] || cp .env.example .env; } && { [ ! -f .env ] || php artisan key:generate; } && php artisan migrate --graceful",
+  "postStartCommand": "git config --global --add safe.directory ${containerWorkspaceFolder}",
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "bmewburn.vscode-intelephense-client",
+        "laravel.vscode-laravel",
+        "open-southeners.laravel-pint",
+        "SanderRonde.phpstan-vscode",
+        "xdebug.php-debug",
+        "editorconfig.editorconfig"
+      ],
+      "settings": {
+        "php.validate.executablePath": "/usr/local/bin/php",
+        "editor.formatOnSave": true,
+        "[php]": { "editor.defaultFormatter": "open-southeners.laravel-pint" }
+      }
+    }
+  }
+}

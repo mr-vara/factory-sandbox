@@ -1,0 +1,59 @@
+# Services for .devcontainer/devcontainer.json: PHP 8.3 app container, MySQL 8, Redis.
+# The app image is built inline so the repo needs no extra Dockerfile; copy the
+# dockerfile_inline block into a Dockerfile if your tooling (e.g. a Cloudflare
+# Sandbox image) needs one.
+name: laravel-dev
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM mcr.microsoft.com/devcontainers/php:1-8.3-bookworm
+        RUN apt-get update \
+         && apt-get install -y --no-install-recommends \
+              libicu-dev libzip-dev libpng-dev libjpeg62-turbo-dev libfreetype6-dev \
+              default-mysql-client unzip \
+         && docker-php-ext-configure gd --with-freetype --with-jpeg \
+         && docker-php-ext-install -j"$(nproc)" pdo_mysql bcmath intl gd zip pcntl exif opcache \
+         && pecl install redis pcov \
+         && docker-php-ext-enable redis pcov \
+         && echo "memory_limit=1G" > /usr/local/etc/php/conf.d/zz-dev.ini \
+         && rm -rf /var/lib/apt/lists/*
+        # composer is preinstalled in the devcontainers PHP image.
+    volumes:
+      # Parent of the repo, so the repo lands at /workspaces/<repo> (devcontainer.json workspaceFolder).
+      - ../..:/workspaces:cached
+    command: sleep infinity
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  mysql:
+    image: mysql:8.0
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: laravel
+      MYSQL_USER: laravel
+      MYSQL_PASSWORD: laravel
+      MYSQL_ROOT_PASSWORD: root
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-proot"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+
+volumes:
+  mysql-data:
+  redis-data:
