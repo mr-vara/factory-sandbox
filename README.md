@@ -60,3 +60,5 @@ The Laravel framework is open-sourced software licensed under the [MIT license](
 ## Factory Sandbox
 
 Used for live end-to-end verification of the Software Factory.
+
+Release pipeline verified end-to-end by Software Factory.
